@@ -1,6 +1,6 @@
-# SisFall-Model: Activity-Aware Fall Detection and Anomaly Scoring from Wearable Sensor Signals
+# SisFall-Model: Activity-Aware Fall Detection, Anomaly Scoring and Fall Severity Estimation from Wearable Sensor Signals
 
-**A three-stage research pipeline that turns waist-worn accelerometer and gyroscope signals into time-frequency mosaic images, recognises the daily activity being performed, and scores each window for fall-like abnormality *relative to that activity*.**
+**A four-stage research pipeline that turns waist-worn accelerometer and gyroscope signals into time-frequency mosaic images, recognises the daily activity being performed, scores each window for fall-like abnormality *relative to that activity*, and (by design) estimates how severe a fall's impact was from the raw, unnormalised signals.**
 
 | | |
 |---|---|
@@ -8,11 +8,12 @@
 | **Stage 1** | Sensor-to-image: CWT scalogram, STFT spectrogram and CWT-based kurtogram packed into two 2 x 2 RGB mosaic formats |
 | **Stage 2** | EfficientNetV2-S, 15-class activity classifier: **96.65 %** test accuracy, macro-F1 **0.9562** |
 | **Stage 3** | Four activity-specific PatchCore detectors: strong for Walking and Jogging (ROC-AUC > 0.999), **weak for Sitting and Standing_GettingUp** (specificity 3.56 % and 14.04 %) |
-| **Status** | Stages 1 to 3 implemented and executed. Stages 2 and 3 were trained and evaluated separately; the routing between them is designed but not implemented |
+| **Stage 4** | Fall severity: a physics-based kinematic impact index computed from the raw signals (primary: vertical impact velocity; secondary: vertical kinetic energy). **Designed, not yet implemented; no results** |
+| **Status** | Stages 1 to 3 implemented and executed; Stages 2 and 3 were trained and evaluated separately. The routing from Stage 2 to Stage 3 and the whole of Stage 4 are designed but not implemented |
 | **Validation** | Window-wise splits only (every subject appears in both training and evaluation data). Results are **in-distribution**, not evidence of generalisation to unseen people |
 
 > [!IMPORTANT]
-> **What is and is not implemented.** Stages 1, 2 and 3 are implemented and were executed; every number in this document is copied from recorded notebook outputs. The **classifier-to-PatchCore routing and a unified fall/no-fall inference step do not exist as runnable code**; they are described only by a commented example at the end of the PatchCore trainer cell. Both models were evaluated with **window-wise splits**. See [Section 10](#10-validation-protocol-and-limitations).
+> **What is and is not implemented.** Stages 1, 2 and 3 are implemented and were executed; every result in this document is copied from recorded notebook outputs. Three parts are **designed only, with no runnable code**: the classifier-to-PatchCore routing (described only by a commented example at the end of the PatchCore trainer cell), a unified fall/no-fall inference step, and the **Stage 4 fall severity index** ([Section 9](#9-stage-4-fall-severity-estimation)). Stages 2 and 3 were evaluated with **window-wise splits**. See [Section 11](#11-validation-protocol-and-limitations).
 
 ---
 
@@ -26,28 +27,31 @@
 6. [Stage 1: Sensor-to-Image Generation](#6-stage-1-sensor-to-image-generation)
 7. [Stage 2: EfficientNetV2-S Activity Classification](#7-stage-2-efficientnetv2-s-activity-classification)
 8. [Stage 3: Activity-Specific PatchCore Anomaly Detection](#8-stage-3-activity-specific-patchcore-anomaly-detection)
-9. [Experimental Results](#9-experimental-results)
-10. [Validation Protocol and Limitations](#10-validation-protocol-and-limitations)
-11. [References](#11-references)
+9. [Stage 4: Fall Severity Estimation](#9-stage-4-fall-severity-estimation)
+10. [Experimental Results](#10-experimental-results)
+11. [Validation Protocol and Limitations](#11-validation-protocol-and-limitations)
+12. [References](#12-references)
 
 ---
 
 ## 1. Project Overview
 
-Fall detection from wearable inertial sensors is usually framed as a single binary classification problem. This pipeline splits it into two questions:
+Fall detection from wearable inertial sensors is usually framed as a single binary classification problem. This pipeline splits it into three questions:
 
-1. **Which activity is this window?** Identify the daily activity a 5-second sensor window belongs to.
-2. **Is this window abnormal for that activity?** Compare the window with a memory bank of normal windows from the same activity group, and flag it when its anomaly score reaches an activity-specific, calibrated threshold.
+1. **Which activity is this window?** Identify the daily activity a 5-second sensor window belongs to (Stage 2).
+2. **Is this window abnormal for that activity?** Compare the window with a memory bank of normal windows from the same activity group, and flag it when its anomaly score reaches an activity-specific, calibrated threshold (Stage 3).
+3. **How hard was the impact?** For a fall, estimate the downward speed of the waist just before impact from the raw, unnormalised signals, as a continuous kinematic impact index (Stage 4, designed).
 
-The same signal energy can be routine in one context (jogging) and alarming in another (sitting down). Separating the two questions lets each anomaly detector model a narrower, more homogeneous notion of "normal". The two learning paradigms also fit the data: many well-labelled ADL windows suit a **supervised** classifier, while scarce, simulated and varied falls suit a **one-class** detector that learns only what normal movement looks like.
+The same signal energy can be routine in one context (jogging) and alarming in another (sitting down). Separating the first two questions lets each anomaly detector model a narrower, more homogeneous notion of "normal". The two learning paradigms also fit the data: many well-labelled ADL windows suit a **supervised** classifier, while scarce, simulated and varied falls suit a **one-class** detector that learns only what normal movement looks like. The third question needs absolute signal magnitude, which the images do not keep, so it is answered from the raw signals instead of the images.
 
-### 1.1 The three stages
+### 1.1 The four stages
 
-| Stage | Folder | Responsibility | Key technology |
-|---|---|---|---|
-| 1. Sensor-to-image generation | `Dataset to image generation model/` | Converts raw SisFall `.txt` recordings into two purpose-built RGB mosaic datasets | Morlet CWT, STFT, sliding-window kurtosis, global ADL-only colour bounds |
-| 2. Activity classification | `EfficientNetV2-S Model/` | Predicts one of 15 merged daily-activity classes from the ADL mosaic | EfficientNetV2-S, progressive fine-tuning, focal loss, class balancing, EMA/SWA, 3-crop TTA, Grad-CAM |
-| 3. Anomaly detection | `PatchCore model/` | Builds four activity-specific one-class detectors from the PatchCore mosaic | Frozen WideResNet-50-2, multi-layer patch embeddings, greedy coreset memory banks, max nearest-neighbour distance, calibrated thresholds, heatmaps |
+| Stage | Location | Responsibility | Key technology | Status |
+|---|---|---|---|---|
+| 1. Sensor-to-image generation | `Dataset to image generation model/` | Converts raw SisFall `.txt` recordings into two purpose-built RGB mosaic datasets | Morlet CWT, STFT, sliding-window kurtosis, global ADL-only colour bounds | Implemented |
+| 2. Activity classification | `EfficientNetV2-S Model/` | Predicts one of 15 merged daily-activity classes from the ADL mosaic | EfficientNetV2-S, progressive fine-tuning, focal loss, class balancing, EMA/SWA, 3-crop TTA, Grad-CAM | Implemented |
+| 3. Anomaly detection | `PatchCore model/` | Builds four activity-specific one-class detectors from the PatchCore mosaic | Frozen WideResNet-50-2, multi-layer patch embeddings, greedy coreset memory banks, max nearest-neighbour distance, calibrated thresholds, heatmaps | Implemented |
+| 4. Fall severity estimation | Planned script `severity_index.py` (not yet written) | Computes one kinematic impact index per fall trial from the raw signals | Unit conversion, orientation filter, SVM-peak impact, integrated vertical velocity, kinetic energy | **Designed only** |
 
 ### 1.2 Headline results
 
@@ -58,8 +62,9 @@ The same signal energy can be routine in one context (jogging) and alarming in a
 | PatchCore, Jogging | Recall 100.00 %, specificity 90.14 %, ROC-AUC 0.9992 |
 | PatchCore, Sitting | Recall 99.86 %, specificity **3.56 %**, ROC-AUC 0.8072 |
 | PatchCore, Standing_GettingUp | Recall 100.00 %, specificity **14.04 %**, ROC-AUC 0.7568 |
+| Severity index (Stage 4) | **No results yet.** With no severity labels in SisFall, it will be judged by construct-validity tests, not by an accuracy figure |
 
-High recall alone does not make a detector usable: the Sitting and Standing_GettingUp detectors flag almost every normal window. Full tables are in [Section 9](#9-experimental-results).
+High recall alone does not make a detector usable: the Sitting and Standing_GettingUp detectors flag almost every normal window. Full tables are in [Section 10](#10-experimental-results).
 
 ---
 
@@ -73,38 +78,41 @@ High recall alone does not make a detector usable: the Sitting and Standing_Gett
 | Classifier-to-PatchCore routing | **Designed only** (commented example, no executable code) | End of PatchCore trainer cell |
 | Unified end-to-end inference | **Not implemented** | n/a |
 | Anomaly detectors for the other 10 classifier classes | **Not implemented** | Only 4 detector groups exist |
+| Stage 4: fall severity index | **Designed only**: method, outputs and validation plan specified; no code, outputs or results | Design note *Fall Severity Estimation: What, Why and How in the SisFall Pipeline* (30 Nov 2026); all ten work-plan tasks still open |
 | Subject-independent validation (e.g. LOSO) | **Not performed** | Both splits are window-wise |
 
 ---
 
 ## 3. The SisFall Dataset
 
-**SisFall** is a public dataset of simulated falls and activities of daily living (ADLs) recorded with a self-developed waist-worn device (two accelerometers and one gyroscope), released by the SISTEMIC research group, Universidad de Antioquia, Colombia.
+**SisFall** is a public dataset of simulated falls and activities of daily living (ADLs) recorded with a self-developed device (two accelerometers and one gyroscope) fixed to the waist as a belt buckle, released by the SISTEMIC research group, Universidad de Antioquia, Colombia.
 
 - Official page: <http://sistemic.udea.edu.co/en/research/projects/english-falls/>
 - Dataset paper: Sucerquia, A.; López, J.D.; Vargas-Bonilla, J.F. *SisFall: A Fall and Movement Dataset.* Sensors 2017, 17(1), 198. <https://doi.org/10.3390/s17010198>
 
 ### 3.1 Subjects
 
-| Group | Subject IDs | Count | Activities performed (per the dataset paper) |
-|---|---|---|---|
-| Young adults | `SA01` to `SA23` | 23 | All 19 ADL types and all 15 fall types |
-| Elderly | `SE01` to `SE15` | 15 | 14 participants over 62 performed 15 ADL types and no falls; one 60-year-old participant performed all ADLs and falls |
-| **Total** | | **38** | |
+| Group | Subject IDs | Count | Age (years) | Activities performed (per the dataset paper) |
+|---|---|---|---|---|
+| Young adults | `SA01` to `SA23` | 23 (11 male, 12 female) | 19 to 30 | All 19 ADL types and all 15 fall types |
+| Elderly | `SE01` to `SE15` | 15 (8 male, 7 female) | 60 to 75 | No falls, and not D06, D13, D18 or D19 (on the advice of a sports physician); some also skipped other activities because of personal impairments. **Exception:** `SE06` (aged 60, a judo expert) performed all ADLs and all falls |
+| **Total** | | **38** | | |
 
-The generated data are consistent with this: `SE06` is the only elderly subject that appears in fall filenames in the PatchCore logs, and the three smallest classifier classes (D13, D18, D19) each have exactly 360 windows, which equals 24 subjects (23 `SA` + 1 `SE`) x 15 windows. The pipeline enforces the subject-folder pattern `^(SA|SE)\d{2}$`.
+The generated data are consistent with this. `SE06` is the only elderly subject that appears in fall filenames in the PatchCore logs. The classes built from D13, D18 and D19 each have exactly 360 windows, which is 24 subjects (23 `SA` + `SE06`) x 15 windows, and Stairs_Fast (D06) averages 43.4 windows per subject over the same 24 subjects. The pipeline enforces the subject-folder pattern `^(SA|SE)\d{2}$`. Per-subject age, height and weight are listed in the SisFall readme.
 
 ### 3.2 Recording format and sensors
 
-Each trial is a plain-text file (one row per sample, nine data columns) sampled at **200 Hz**, named `{code}_{subject}_R{repetition}.txt` (e.g. `D01_SA01_R01.txt`, `F05_SA01_R02.txt`).
+Each trial is a plain-text file (one row per sample, nine data columns) sampled at **200 Hz**, named `{code}_{subject}_R{repetition}.txt` (e.g. `D01_SA01_R01.txt`, `F05_SA01_R02.txt`). Values are raw analogue-to-digital converter (ADC) counts.
 
-| Sensor (SisFall documentation) | Type | Columns | Name in code | Used? |
-|---|---|---|---|---|
-| ADXL345 | Accelerometer | 0 to 2 (X, Y, Z) | `Acc1` | **Yes** |
-| ITG3200 | Gyroscope | 3 to 5 (X, Y, Z) | `Gyro` | **Yes** |
-| MMA8451Q | Accelerometer | 6 to 8 (X, Y, Z) | `Acc2` | **No** (deliberately dropped) |
+| Sensor | Type | Range, resolution (dataset paper) | Columns | Name in code | Used by |
+|---|---|---|---|---|---|
+| ADXL345 | Accelerometer | ±16 g, 13 bits | 0 to 2 (X, Y, Z) | `Acc1` | Stages 1 and 4 |
+| ITG3200 | Gyroscope | ±2000 °/s, 16 bits | 3 to 5 (X, Y, Z) | `Gyro` | Stages 1 and 4 |
+| MMA8451Q | Accelerometer | ±8 g, 14 bits | 6 to 8 (X, Y, Z) | `Acc2` | **Not used** (deliberately dropped) |
 
-The script maps `Acc1`, `Gyro` and `Acc2` to column triplets 0-2, 3-5 and 6-8; the chip names come from the SisFall documentation, not the script. `Acc2` is excluded because it is a second accelerometer at the same mounting location and is judged redundant with `Acc1`, whereas the gyroscope adds a complementary modality (angular velocity). Dropping it also makes the mosaic a square 2 x 2 grid.
+The script maps `Acc1`, `Gyro` and `Acc2` to column triplets 0-2, 3-5 and 6-8; the chip names come from the SisFall documentation, not the script. `Acc2` is excluded because it is a second accelerometer at the same mounting location and is judged redundant with `Acc1`, whereas the gyroscope adds a complementary modality (angular velocity). Dropping it also makes the mosaic a square 2 x 2 grid. On the device, the positive z-axis points forward, the positive y-axis in the gravity direction and the positive x-axis to the wearer's right.
+
+Stage 1 uses the raw counts directly, because its per-recording normalisation makes physical units irrelevant to the images. Stage 4 must convert counts to physical units, because it needs absolute magnitude ([Section 9.4](#94-algorithm-planned-severity_indexpy)).
 
 ### 3.3 Activity labels
 
@@ -123,38 +131,44 @@ The script maps `Acc1`, `Gyro` and `Acc2` to column triplets 0-2, 3-5 and 6-8; t
 | D09 | Sit, low-height chair, slowly | D19 | Gentle jump to reach an object |
 | D10 | Sit, low-height chair, quickly | | |
 
-**Simulated Falls (F01 to F15)** and the PatchCore group each is assigned to in this pipeline:
+**Simulated Falls (F01 to F15)**, with the PatchCore detector each is assigned to (Stage 3) and the validation group each belongs to for the severity index (Stage 4):
 
-| Code | Fall type | PatchCore group |
-|---|---|---|
-| F01 | Forward fall while walking, caused by a slip | Walking |
-| F02 | Backward fall while walking, caused by a slip | Walking |
-| F03 | Lateral fall while walking, caused by a slip | Walking |
-| F04 | Forward fall while walking, caused by a trip | Walking |
-| F05 | Forward fall while jogging, caused by a trip | Jogging |
-| F06 | Vertical fall while walking, caused by fainting | Walking |
-| F07 | Fall while walking with hands on a table, caused by fainting | Walking |
-| F08 | Forward fall when trying to get up | Standing_GettingUp |
-| F09 | Lateral fall when trying to get up | Standing_GettingUp |
-| F10 | Forward fall when trying to sit down | Sitting |
-| F11 | Backward fall when trying to sit down | Sitting |
-| F12 | Lateral fall when trying to sit down | Sitting |
-| F13 | Forward fall while sitting, caused by fainting or falling asleep | Sitting |
-| F14 | Backward fall while sitting, caused by fainting or falling asleep | Sitting |
-| F15 | Lateral fall while sitting, caused by fainting or falling asleep | Sitting |
+| Code | Fall type | PatchCore group (Stage 3) | Severity validation group (Stage 4) |
+|---|---|---|---|
+| F01 | Forward fall while walking, caused by a slip | Walking | Standing-height |
+| F02 | Backward fall while walking, caused by a slip | Walking | Standing-height |
+| F03 | Lateral fall while walking, caused by a slip | Walking | Standing-height |
+| F04 | Forward fall while walking, caused by a trip | Walking | Standing-height |
+| F05 | Forward fall while jogging, caused by a trip | Jogging | Standing-height |
+| F06 | Vertical fall while walking, caused by fainting | Walking | Standing-height |
+| F07 | Fall while walking with hands on a table to dampen it, caused by fainting | Walking | Standing-height |
+| F08 | Forward fall when trying to get up | Standing_GettingUp | Sit-down / get-up |
+| F09 | Lateral fall when trying to get up | Standing_GettingUp | Sit-down / get-up |
+| F10 | Forward fall when trying to sit down | Sitting | Sit-down / get-up |
+| F11 | Backward fall when trying to sit down | Sitting | Sit-down / get-up |
+| F12 | Lateral fall when trying to sit down | Sitting | Sit-down / get-up |
+| F13 | Forward fall while sitting, caused by fainting or falling asleep | Sitting | Seated |
+| F14 | Backward fall while sitting, caused by fainting or falling asleep | Sitting | Seated |
+| F15 | Lateral fall while sitting, caused by fainting or falling asleep | Sitting | Seated |
 
-The grouping is a manual movement-similarity judgement: each fall is assigned to the activity during which it occurs.
+Both groupings are manual judgements from the fall descriptions. The PatchCore grouping assigns each fall to the activity during which it occurs; the severity grouping is used only to test the severity index and is never used as a severity label.
 
-### 3.4 Trial structure observed in the generated data
+### 3.4 Trial structure
 
-- Walking and jogging are long single recordings: about 39 windows per subject for D01 and D02, with windows up to `T90.0-95.0s`.
-- Most other ADLs are short repeated trials: exactly 15 windows per subject for D11 to D16, D18 and D19.
-- Fall trials are about 15 seconds long and yield about 4.9 windows per trial.
+| Activities | Trials per subject | Trial duration | Full 5-s windows per trial (2.5-s hop) |
+|---|---|---|---|
+| D01 to D04 (walking, jogging) | 1 | 100 s | 39 |
+| D05, D06 (stairs), D17 (car) | 5 | 25 s | 9 |
+| D07 to D16, D18, D19 | 5 | 12 s | 3 |
+| F01 to F15 (falls) | 5 | 15 s | 5 |
+
+Durations and trial counts are from the dataset paper. The generated data match: about 39 windows per subject for D01 and D02, exactly 15 windows per subject for D11 to D16, D18 and D19, and about 4.9 windows per fall trial. The dataset paper reports 1,798 fall trials in total.
 
 ### 3.5 Dataset limitations relevant to this pipeline
 
-- **Simulated falls.** All falls were performed by volunteers under laboratory conditions; they are not real-world falls.
-- **Young-adult-dominated falls.** Only one elderly participant (`SE06`) performed falls, so the population that most needs fall detection is barely represented in the fall data.
+- **Simulated, cushioned falls.** All falls were simulated by volunteers using safety landing mats; they are not real-world falls.
+- **Young-adult-dominated falls.** Only one elderly participant (`SE06`) performed falls. The dataset authors note that he is not representative of the population, being a judo expert who always tried to cushion the falls, and that young volunteers tend to simulate falls faster, without trying to avoid the impact.
+- **No severity or injury labels.** SisFall labels only the activity or fall scenario.
 
 ---
 
@@ -171,13 +185,16 @@ SisFall-Model/
 │   └── sisfall-efficientnetv2-s-train2-advanced2.ipynb    # Stage 2: cell 0 discovery, cell 1 full training/evaluation script
 └── PatchCore model/
     └── sisfall-patchcore-train5.ipynb                     # Stage 3: 6 cells (discovery, organiser, refiner, trainer, heatmaps, verification)
+
+# Stage 4 (planned, not yet created; location not yet decided)
+#   severity_index.py                                      # raw fall trial -> one row of severity measures per trial
 ```
 
 ### 4.2 Data produced by each stage
 
 ```text
 <project_root>/
-├── SisFall_dataset/                              # INPUT: raw SisFall data
+├── SisFall_dataset/                              # INPUT: raw SisFall data (read by Stage 1 and, planned, Stage 4)
 │   ├── SA01/ ... SA23/                           #   *.txt trials
 │   └── SE01/ ... SE15/
 │
@@ -209,19 +226,28 @@ heatmap_visualizations/                           # cell 4: overview grids, 15-i
 manual_verification/                              # cell 5: window-selection spot checks
 ```
 
+**Stage 4 planned outputs** (none produced yet):
+
+```text
+subjects.csv                                      # per-subject body mass, copied from the SisFall readme
+severity_features.csv                             # one row per fall trial: times, v_impact, KE, KE per kg, comparators, quality flag
+```
+
 ---
 
 ## 5. End-to-End System Architecture
 
+Solid arrows are implemented; dashed arrows and dashed boxes are designed but not implemented.
+
 ```mermaid
 flowchart TD
-    A["Raw SisFall recordings<br/>SA01-SA23, SE01-SE15, 200 Hz<br/>Acc1 + Gyro used, Acc2 dropped"] --> B["Per-axis normalisation of full recording<br/>5 s windows, 50% overlap, 3 s context padding"]
+    A["Raw SisFall recordings (.txt)<br/>SA01-SA23, SE01-SE15, 200 Hz, raw ADC counts<br/>Acc1 + Gyro used, Acc2 dropped"] --> B["Stage 1: per-axis normalisation of the full recording<br/>5 s windows, 50% overlap, 3 s context padding"]
     B --> C["Per-window transforms, computed once<br/>CWT scalogram | STFT spectrogram | sliding-kurtosis kurtogram"]
     C --> D["Mosaic_ADL_2x2<br/>Acc1/Gyro x scalogram/spectrogram<br/>384 x 384"]
     C --> E["Mosaic_PatchCore_2x2<br/>Acc1/Gyro x scalogram/kurtogram<br/>456 x 456"]
     D --> F["Stage 2: EfficientNetV2-S<br/>15-class activity classifier"]
     F --> G["Predicted activity"]
-    G -. "DESIGNED, not implemented" .-> H{"Select PatchCore detector"}
+    G -. "routing: designed, not implemented" .-> H{"Select PatchCore detector"}
     E --> I["Stage 3: frozen WideResNet-50-2<br/>layer2 + layer3 patch features"]
     H -. routing .-> J
     I --> J["Nearest-neighbour distance to the<br/>selected activity memory bank"]
@@ -229,24 +255,34 @@ flowchart TD
     K --> L{"Score >= calibrated<br/>activity threshold?"}
     L -- yes --> M["Fall-like anomaly"]
     L -- no --> N["Normal for this activity"]
+    A -. "Stage 4 branch: skips normalize()" .-> S1["Unit conversion<br/>counts to g and °/s"]
+    S1 -.-> S2["Orientation filter<br/>vertical acceleration a_v(t)"]
+    S2 -.-> S3["Impact = SVM peak<br/>onset by a fixed rule"]
+    S3 -.-> S4["Integrate a_v from onset to impact<br/>v_impact; KE = ½ m v²"]
+    S4 -.-> S5["severity_features.csv<br/>one row per fall trial"]
+    M -. "deployment: run on flagged falls" .-> S1
+    classDef planned stroke-dasharray: 5 5
+    class S1,S2,S3,S4,S5 planned
 ```
 
 ### 5.1 How the stages relate
 
-1. **Stage 1** is a shared front end. Both mosaics come from the *same* per-window CWT/STFT/kurtosis computation; they differ only in which representations fill the columns and in the final cell size.
+1. **Stage 1** is a shared front end for the image models. Both mosaics come from the *same* per-window CWT/STFT/kurtosis computation; they differ only in which representations fill the columns and in the final cell size.
 2. **Stage 2** consumes `Mosaic_ADL_2x2` (scalogram + spectrogram), chosen for activity identification.
 3. **Stage 3** consumes `Mosaic_PatchCore_2x2` (scalogram + kurtogram). The kurtogram is included to expose impulsive events such as impacts.
 4. Stages 2 and 3 depend only on Stage 1 and were **trained and evaluated independently** of each other.
+5. **Stage 4** (designed) does not use the images at all. It reads the same raw recordings as Stage 1 but **branches off before normalisation**, so absolute magnitude is kept and no image model needs retraining. For the research evaluation it runs on the true fall trials; in deployment it would run on falls flagged by Stage 3.
 
-### 5.2 Intended inference workflow (design only)
+### 5.2 Intended end-to-end workflow (design only)
 
-The PatchCore trainer cell ends with a commented conceptual pipeline for a new 5-second window:
+Steps 1 to 5 come from the commented example at the end of the PatchCore trainer cell; step 6 comes from the severity design ([Section 9](#9-stage-4-fall-severity-estimation)).
 
-1. Generate both mosaics for the window from the same raw sensor slice.
+1. Generate both mosaics for a new 5-second window from the same raw sensor slice.
 2. Run the classifier on `Mosaic_ADL_2x2` to obtain the predicted activity.
 3. Map the activity to a PatchCore group (table below).
 4. Load `memory_bank_{group}.pt` and score the window's `Mosaic_PatchCore_2x2` image.
 5. Compare the score with that group's calibrated threshold from `patchcore_summary.csv`.
+6. If a fall is flagged, compute the severity index from the raw (unnormalised) signal of the event and report v_impact (primary), KE, KE per kg and the comparators. How a flagged 5-s window is mapped to the raw signal segment that is scored is not yet specified.
 
 | Classifier output class | PatchCore detector |
 |---|---|
@@ -256,7 +292,7 @@ The PatchCore trainer cell ends with a commented conceptual pipeline for a new 5
 | `Collapse_Into_Chair` | Standing_GettingUp |
 | `Stairs_Slow`, `Stairs_Fast`, `Lying_Slow_SitAgain`, `Lying_Fast_SitAgain`, `Back_Lateral_Change`, `Standing_KneeBend`, `Standing_NoKneeBend`, `Car_InOut`, `Stumble_Walking`, `Gentle_Jump` (10 classes) | **No detector; fallback policy undefined** |
 
-The comment lists possible fallbacks (route to the nearest available group, or flag the window as an "unmonitored activity") but does not choose one.
+The comment lists possible fallbacks (route to the nearest available group, or flag the window as an "unmonitored activity") but does not choose one. Before any end-to-end claim, the severity design requires the routing to be implemented, Stages 2 and 3 to be re-evaluated with subject-independent (LOSO) splits, and Sitting and Standing_GettingUp specificity to improve.
 
 ---
 
@@ -296,11 +332,11 @@ The comment lists possible fallbacks (route to the nearest available group, or f
 
 **Why the eight highest-frequency scales are excluded from the kurtogram ("FIX A" in the code).** Scales 1 to 8 are noise-dominated and previously rendered as a flat bright band that consumed luminance range. Excluding them returns that range to the mid/low scales where fall-related impulsiveness appears. The scalogram and spectrogram keep their full ranges.
 
-**Scale invariance.** Kurtosis is invariant to positive rescaling, so the kurtogram is unaffected by the per-recording peak normalisation.
+**Scale invariance.** Kurtosis is invariant to positive rescaling, so the kurtogram is unaffected by the per-recording peak normalisation. The same property is one reason the images cannot express how hard an impact was ([Section 9.2](#92-why-a-separate-raw-signal-branch)).
 
 ### 6.3 Global colour bounds
 
-Intensities are mapped with **global** `(vmin, vmax)` bounds so brightness is comparable across all images. The bound scan uses **ADL files only** (never falls) and only `Acc1` and `Gyro`: per-file 1st/99th percentiles are aggregated with the 2nd/98th percentile across files, and the kurtogram range is made symmetric around zero. A genuine fall therefore saturates against a scale calibrated on normal activity, whereas per-image min/max scaling would hide how energetic an image is.
+Intensities are mapped with **global** `(vmin, vmax)` bounds so brightness is comparable across all images. The bound scan uses **ADL files only** (never falls) and only `Acc1` and `Gyro`: per-file 1st/99th percentiles are aggregated with the 2nd/98th percentile across files, and the kurtogram range is made symmetric around zero. A genuine fall therefore saturates against a scale calibrated on normal activity, whereas per-image min/max scaling would hide how energetic an image is relative to normal activity.
 
 With `USE_HARDCODED_BOUNDS = True` (the setting in the script) the scan is skipped and these values are used:
 
@@ -378,7 +414,7 @@ Class sizes range from 360 to 2,942 windows (about 8 : 1).
 
 ### 7.2 Split methodology
 
-`window_wise_split` shuffles **each class independently at the image level** (seed 42). Per class, `floor(70 %)` of windows go to training, `floor(15 %)` to validation and the remainder to test. **All 38 subjects contribute to all three partitions**, so this is not a subject-independent split ([Section 10](#10-validation-protocol-and-limitations)).
+`window_wise_split` shuffles **each class independently at the image level** (seed 42). Per class, `floor(70 %)` of windows go to training, `floor(15 %)` to validation and the remainder to test. **All 38 subjects contribute to all three partitions**, so this is not a subject-independent split ([Section 11](#11-validation-protocol-and-limitations)).
 
 ### 7.3 Model and training recipe
 
@@ -480,6 +516,8 @@ The Standing_GettingUp detector's *normal* data comes **only from D11**, the clo
 | Sitting | 1,800 | 450 | 3,555 (719) | 1,438 (40.5 %) | 119 (3.3 %) | 1,998 (56.2 %) |
 | Standing_GettingUp | 455 | 114 | 1,188 (240) | 480 (40.4 %) | 50 (4.2 %) | 658 (55.4 %) |
 
+The four groups together hold 1,798 fall trials (719 + 120 + 719 + 240), the total number of falls reported in the SisFall paper.
+
 **Normal training windows per sub-activity:** Walking_Fast 1,204 / Walking_Slow 1,183; Jogging_Fast 1,141 / Jogging_Slow 1,213; Sit_HalfHeight_Fast 462 / Sit_HalfHeight_Slow 456 / Sit_LowHeight_Fast 441 / Sit_LowHeight_Slow 441; Collapse_Into_Chair 455.
 
 Normal windows are split **80 % train / 20 % test** (`TRAIN_GOOD_FRACTION = 0.80`) at the image level (`window_wise_good_split`, seed 42). All 38 subjects appear in both `train/good` and `test/good` for Walking, Jogging and Sitting; for Standing_GettingUp, 38 appear in `train/good` and 34 in `test/good`. All fall windows go to `test/anomaly`, since no fall data is used to build memory banks.
@@ -494,7 +532,7 @@ A 15-second fall trial yields about five overlapping windows, but only one or tw
 4. Moves the buffer and all other remaining windows (between or after the kept windows) to `test/anomaly_excluded_ambiguous_postfall`, where they are not used.
 
 > [!WARNING]
-> This is an **unsupervised image-intensity heuristic, not ground-truth impact annotation**. Because the detector later scores images that contain the same kurtogram, held-out recall is partly built into the labelling ([Section 10.2](#102-sources-of-potential-leakage)).
+> This is an **unsupervised image-intensity heuristic, not ground-truth impact annotation**. Because the detector later scores images that contain the same kurtogram, held-out recall is partly built into the labelling ([Section 11.2](#112-sources-of-potential-leakage)).
 
 ### 8.4 PatchCore workflow
 
@@ -541,8 +579,6 @@ For each detector, `test/good` and `test/anomaly` are **each shuffled and split 
 - **Calibration half:** used only to choose the threshold, set to the **minimum anomaly score among calibration fall windows**. Calibration recall is therefore 100 % by construction.
 - **Final held-out half:** used to report recall, specificity and FPR; the threshold never sees it.
 
-Reported metrics:
-
 | Metric | Definition in the code |
 |---|---|
 | Recall | Share of held-out fall windows with score ≥ threshold |
@@ -563,7 +599,7 @@ After resizing to 224 x 224, the quadrant boundary is at pixel 114 in both direc
 | **Top row** | `Acc1-Scalogram` | `Acc1-Kurtogram` |
 | **Bottom row** | `Gyro-Scalogram` | `Gyro-Kurtogram` |
 
-A correctly flagged fall whose peak lies in a kurtogram quadrant is consistent with the impact signature the kurtogram was designed to expose; a scalogram peak means other content drove the score. All heatmaps for a detector use one **fixed colour scale** (that detector's calibration score range), because per-image auto-scaling makes even calm windows look "hot". Heatmaps are qualitative only.
+A correctly flagged fall whose peak lies in a kurtogram quadrant is consistent with the impact signature the kurtogram was designed to expose; a scalogram peak means other content drove the score. All heatmaps for a detector use one **fixed colour scale** (that detector's calibration score range), because per-image auto-scaling makes even calm windows look "hot". Heatmaps are qualitative only, and PatchCore scores are **not** used as a severity measure ([Section 9.6](#96-approaches-considered-and-not-used)).
 
 ### 8.7 Design rationale
 
@@ -580,11 +616,131 @@ A correctly flagged fall whose peak lies in a kurtogram quadrant is consistent w
 
 ---
 
-## 9. Experimental Results
+## 9. Stage 4: Fall Severity Estimation
 
-All figures are copied from recorded notebook outputs (single run, seed 42, Kaggle CUDA GPU). **They come from window-wise splits ([Section 10](#10-validation-protocol-and-limitations)) and are in-distribution results.**
+> [!IMPORTANT]
+> **Status: designed, not yet implemented.** This stage is specified in the design note *Fall Severity Estimation: What, Why and How in the SisFall Pipeline* (30 Nov 2026). No severity code exists yet (the planned script is `severity_index.py`), no severity output has been produced, and there are **no severity results**. Stages 1 to 3 are not changed by this design.
 
-### 9.1 EfficientNetV2-S (test set, 3-crop TTA, 2,477 windows)
+**In one sentence:** for each fall, compute how fast the waist sensor was moving downwards just before impact (the **vertical impact velocity**, in m/s) directly from the raw, unnormalised sensor signals, and report it as a continuous kinematic impact index, with **vertical kinetic energy** as a secondary measure.
+
+### 9.1 What the severity stage produces
+
+| Measure | Definition | Unit | Role |
+|---|---|---|---|
+| Vertical impact velocity (v_impact) | Downward speed of the waist sensor just before impact, from orientation-corrected vertical acceleration integrated over the descent | m/s | **Primary index** |
+| Vertical kinetic energy (KE) | ½ · m · v_impact², with m = the subject's body mass from the SisFall readme | J | Secondary index |
+| KE per kg | ½ · v_impact² | J/kg | Mass-free variant |
+| Peak SVM | Largest acceleration magnitude, SVM = √(a_x² + a_y² + a_z²), around impact | g | Comparator |
+| Peak jerk | Largest rate of change of SVM around impact | g/s | Comparator |
+| Peak angular velocity | Largest gyroscope magnitude around impact | °/s | Comparator |
+
+- **One row per fall trial**, computed on the whole 15-s trial (SisFall has 1,798 fall trials).
+- **A continuous score.** If Low / Medium / High bands are needed for display, they are tertiles of the index and are labelled as tertiles, not as clinical categories.
+- **What is claimed:** a kinematic impact index for simulated falls, **not injury severity**. SisFall falls were simulated using safety landing mats.
+- **Fall codes are validation groups, never labels:** standing-height falls (F01 to F07), sit-down and get-up falls (F08 to F12), and seated falls (F13 to F15) (see the table in [Section 3.3](#33-activity-labels)).
+
+### 9.2 Why a separate raw-signal branch
+
+1. **The images cannot carry absolute magnitude.** In Stage 1, `normalize()` zero-means each axis of each recording and divides it by its own peak, so every recording's peak becomes ±1, and the kurtogram is scale-invariant by design. PatchCore scores therefore measure how unusual a window looks, not how hard the impact was.
+2. **The detectors are uneven and not yet connected.** Sitting and Standing_GettingUp specificity is 3.56 % and 14.04 %, and the classifier-to-PatchCore routing exists only as a commented example. A raw-signal index needs neither.
+3. **There is no ground truth.** SisFall has no severity or injury labels, and its falls were simulated using safety landing mats. A measured, falsifiable index can be defended; a fitted model would have nothing to fit.
+4. **Prior SisFall severity work uses scenario labels.** Syed et al. (2022) labelled a fall "soft" when some support was used to soften the impact and "hard" when the subject fell directly (following Gibson et al.), with no physical measurement of the impact. A measured index is the novelty here, and it can test such labels.
+5. **Impact velocity is an established biomechanical severity measure.** Sandler & Robinovitch (2001) used the downward velocity of the pelvis and the vertical kinetic energy at impact as measures of impact severity, in inverted-pendulum models of a backward fall, and note evidence that the body's impact velocity and configuration are the most important determinants of hip-fracture risk during a fall. Landing mats change how the body decelerates after contact, not the velocity reached before contact.
+
+### 9.3 Where it plugs into the pipeline
+
+| Aspect | Design |
+|---|---|
+| Input | The same raw `.txt` fall trials as Stage 1, read with `read_df()` and the `DEVICES` map (Acc1 = columns 0-2, Gyro = columns 3-5); `Acc2` is not used |
+| Branch point | **Before `normalize()`**: the severity branch never sees normalised signals or images |
+| Effect on Stages 1 to 3 | None: no image is generated and no image model is retrained |
+| Unit of analysis | The whole 15-s fall trial, not 5-s windows |
+| Research evaluation | On the true fall trials (oracle detection), so the weak detectors cannot distort the index |
+| Deployment | Runs after a fall is flagged (step 6 of [Section 5.2](#52-intended-end-to-end-workflow-design-only)). An end-to-end claim first needs the routing, subject-independent (LOSO) evaluation of Stages 2 and 3, and better Sitting and Standing_GettingUp specificity. How a flagged 5-s window is mapped to the raw signal segment that is scored is not yet specified |
+
+### 9.4 Algorithm (planned `severity_index.py`)
+
+1. **Read the raw signals** with `read_df()` and the `DEVICES` map. Do **not** call `normalize()`.
+2. **Convert counts to physical units** with *value x 2 · range / 2^bits*, the conversion documented with SisFall:
+   - ADXL345 (Acc1): ±16 g, 13 bits, so 2 · 16 / 2¹³ ≈ 0.0039 g (about 3.9 mg) per count.
+   - ITG3200 (Gyro): ±2000 °/s, 16 bits, so 2 · 2000 / 2¹⁶ ≈ 0.061 °/s per count.
+3. **Estimate orientation** with a complementary or Madgwick filter that fuses Acc1 and Gyro. Initialise the gravity direction from the seconds before the fall, and rely mainly on the gyroscope during the fall.
+4. **Get vertical acceleration.** Rotate the acceleration into the earth frame and subtract 1 g, giving a_v(t) in m/s² (upward positive).
+5. **Find the impact** t_impact as the time of maximum SVM in the trial. In KFall, the impact moments were labelled by hand from synchronised video and sensor data, where the impact coincides with an obvious acceleration peak, so KFall's labels can be used to check this rule.
+6. **Find the onset** t_onset of the descent with a fixed rule, for example a fixed window before impact, trimmed to the last zero crossing of the vertical velocity integrated inside it. Check the rule against KFall's labelled onsets.
+7. **Integrate** a_v from onset to impact. v_impact is the largest downward speed reached before the impact peak; then compute KE and KE per kg.
+8. **Compute the comparators** (peak SVM, peak jerk, peak angular velocity) in a window around impact: ±0.5 s initially, varied in the robustness check.
+9. **Write one output row per trial:** subject, fall code, repetition, onset and impact times, v_impact, KE, KE per kg, the three comparators and a quality flag.
+
+```math
+v_{\text{impact}} = \left|\, \min_{t \le t_{\text{impact}}} \int_{t_{\text{onset}}}^{t} a_v(\tau)\, d\tau \,\right|, \qquad KE = \tfrac{1}{2}\, m\, v_{\text{impact}}^{2}, \qquad \frac{KE}{m} = \tfrac{1}{2}\, v_{\text{impact}}^{2}
+```
+
+With upward taken as positive, the integral is the vertical velocity, and its minimum before t_impact is the fastest downward velocity reached during the descent. Taking that extreme, rather than the velocity at the acceleration peak itself, captures the peak downward velocity even if the mat has already begun to slow the body by the time the acceleration peaks.
+
+**Planned files:** `severity_index.py` (the script), `subjects.csv` (per-subject body mass copied from the SisFall readme) and `severity_features.csv` (the output).
+
+### 9.5 Validation plan
+
+SisFall has no severity labels, so there is **no accuracy figure to report**. The index is accepted only if it passes construct-validity tests. Tests 1 to 4 decide whether it works; tests 5 to 7 decide which measure leads and what else it can do.
+
+| Test | What is done | Pass criterion |
+|---|---|---|
+| 1. Known groups | Pre-register the order standing-height (F01 to F07) > sit-down / get-up (F08 to F12) > seated (F13 to F15); fit a linear mixed model with subject as a random effect | Group means follow the predicted order, reported with effect sizes and 95 % confidence intervals |
+| 2. Reliability | Intraclass correlation (ICC) across each subject's five repetitions of the same fall type | ICC with 95 % CI, compared across the candidate measures |
+| 3. Robustness | Vary the onset rule, impact window, filter gain and jerk cut-off | Group order and ICC stay stable |
+| 4. External replication | Recompute on KFall (Yu et al. 2021): 32 participants, one sensor on the low back at 100 Hz, the same 15 fall types as SisFall, and fall onset and impact frames labelled with the help of synchronised 90-fps video | Same group order; onset error against KFall's labels reported |
+| 5. Plausibility | Compare standing-height v_impact with van den Kroonenberg et al. (1996): six young healthy athletes falling sideways onto a thick foam mattress, filmed at 60 frames/s, had a mean vertical hip impact velocity of 2.75 m/s (SD 0.42) | Same order of magnitude |
+| 6. Choice of primary measure | Run v_impact, KE, peak SVM, peak jerk and peak angular velocity through tests 1 to 4 | Keep the measure with the clearest group separation and highest ICC; report all |
+| 7. Optional velocity gate | Use v_impact as a second check on Sitting and Standing_GettingUp alarms. In Bourke et al. (2008), thresholding trunk vertical velocity (from optical motion capture) at −1.3 m/s separated simulated falls from ADLs in five young healthy subjects, and an inertial sensor reproduced the velocity profiles closely | Specificity gain at fixed recall; check fast sitting (D10) and quick lying (D13) |
+
+**Porting to KFall (test 4).** KFall files already give acceleration in g, angular velocity in °/s and Euler angles, at 100 Hz from a low-back sensor, so the unit-conversion step and the sampling rate change. KFall falls were also performed on a mattress (15 cm thick).
+
+**Caution on the velocity gate (test 7).** The KFall paper notes that, on a larger dataset of 25 subjects, a vertical-velocity threshold of this kind reached only 80 % sensitivity, so the gate must be tested, not assumed.
+
+### 9.6 Approaches considered and not used
+
+| Candidate | Why it is not used |
+|---|---|
+| PatchCore heatmap scores (top-k patch score, anomalous area, excess score) | Distances on peak-normalised images measure atypicality, not impact magnitude; and only the Walking and Jogging detectors are reliable |
+| An extra threshold T_high above the PatchCore threshold | Same score problem; for Sitting and Standing_GettingUp, normal and fall scores already overlap (ROC-AUC 0.81 and 0.76) |
+| Weighted or fuzzy fusion into Low / Medium / High | No labels exist to set weights, membership functions or cut-offs, and fusion would import the weak detectors. If fusion is required, the PatchCore score is reported beside the index, not inside it |
+| A learned severity head trained on proxy labels | Circular: the network would relearn a formula that can be computed directly, from images that have lost amplitude |
+| Post-fall inactivity | 15-s trials cannot show a long lie |
+| Fall codes as severity labels | Scenario labels, not measured severity; prior SisFall work already did this |
+
+### 9.7 Limitations of the severity index
+
+- **Simulated, cushioned falls.** Volunteers fell onto safety landing mats, and only one elderly participant (`SE06`, a judo expert who always tried to cushion the falls) performed falls. The dataset authors also note that young volunteers tend to simulate falls faster, without trying to avoid the impact. Real-world falls by older adults may differ.
+- **No ground truth.** Validity rests on known-groups, reliability and replication tests, not on accuracy against labels.
+- **Integration error.** Drift and orientation error grow with the integration window, so it is kept short (onset to impact) and its sensitivity is reported.
+- **Onset error.** A wrongly placed onset changes v_impact; the rule is checked against KFall's labelled onsets.
+- **Point-mass energy.** KE uses whole-body mass, which overstates the mass that actually strikes the ground, so velocity stays the primary measure.
+- **Model-based index.** The velocity and energy measures come from a simulation study of falls (Sandler & Robinovitch 2001); their link to injury is an assumption that this pipeline does not test.
+- **Detector dependence.** In deployment, severity would be computed on detector outputs. Today only the Walking and Jogging detectors are reliable, so it would inherit the other detectors' false alarms.
+
+### 9.8 Work plan (all tasks open)
+
+| # | Task | Output |
+|---|---|---|
+| 1 | Write `severity_index.py` (raw read, unit conversion, orientation filter, onset and impact, v_impact, KE, comparators) | `severity_features.csv` |
+| 2 | Copy per-subject body mass from the SisFall readme | `subjects.csv` |
+| 3 | Check the signals by eye: velocity traces with onset and impact marked, a few trials per fall group | QA figure |
+| 4 | Fit the known-groups mixed model | Results table and v_impact-by-fall-group figure |
+| 5 | Compute ICCs across the five repetitions | Reliability table |
+| 6 | Run the robustness sweep (onset rule, windows, filter settings) | Sensitivity table |
+| 7 | Port the script to KFall (100 Hz, low-back sensor), check the onset rule and replicate the group order | Replication table |
+| 8 | Optional: test the velocity gate on Sitting and Standing_GettingUp alarms | Specificity table |
+| 9 | Re-run Stages 2 and 3 with LOSO splits | Updated detection results |
+| 10 | Write the severity section of the paper (method, validation, limitations) | Paper section |
+
+---
+
+## 10. Experimental Results
+
+All figures are copied from recorded notebook outputs (single run, seed 42, Kaggle CUDA GPU). **They come from window-wise splits ([Section 11](#11-validation-protocol-and-limitations)) and are in-distribution results.** Stage 4 has no results yet ([Section 10.4](#104-stage-4-fall-severity)).
+
+### 10.1 EfficientNetV2-S (test set, 3-crop TTA, 2,477 windows)
 
 | Metric | Value |
 |---|---|
@@ -637,7 +793,7 @@ The notebook's final summary line prints "Macro-F1: 0.9564"; that value is the v
 - **Errors are near misses.** The gap between Top-1 (96.65 %) and Top-2 (99.64 %) shows most mistakes are between kinematically similar neighbours rather than unrelated classes.
 - **No ablations were run**, so the contribution of individual techniques (focal loss, sampler, TTA, merges) is not measured.
 
-### 9.2 PatchCore (final held-out half)
+### 10.2 PatchCore (final held-out half)
 
 | Detector | Recall | Specificity | FPR | Trial-level recall | ROC-AUC | Pre-fall-context specificity |
 |---|---|---|---|---|---|---|
@@ -673,39 +829,45 @@ This small suite is illustrative only, but it mirrors the aggregate pattern: fal
 - **Strong detectors: Walking and Jogging.** Near-complete recall with roughly 90 to 92 % specificity and ROC-AUC above 0.999. The Jogging fall set (120 held-out windows, 89 trials) is modest.
 - **Weak detectors: Sitting and Standing_GettingUp.** They flag 96.44 % and 85.96 % of normal windows. ROC-AUC values of 0.81 and 0.76 show heavily overlapping score distributions, so no threshold could separate them well. Two targeted fixes documented in the notebook (window-label refinement, then per-sub-activity balanced banks) did not resolve this.
 - **Possible reasons (untested).** Normal sit-down and get-up motions may resemble sit-related and get-up falls in this representation; the Standing_GettingUp bank comes from one ADL (455 windows); the minimum-based threshold sits just above the weakest calibration fall; heuristic labels add noise.
-- **Why false positives matter.** A detector that alarms on nearly every normal sitting window causes alarm fatigue and is unusable regardless of recall. **High recall is trivially obtainable with a low threshold; the meaningful quantity is recall at an acceptable false-alarm rate.**
+- **Why false positives matter.** A detector that alarms on nearly every normal sitting window causes alarm fatigue and is unusable regardless of recall. **High recall is trivially obtainable with a low threshold; the meaningful quantity is recall at an acceptable false-alarm rate.** The optional velocity gate in Stage 4 (test 7 in [Section 9.5](#95-validation-plan)) is one planned way to test whether impact velocity can reduce these false alarms.
 - **Pre-fall-context specificity is low for all detectors (5.88 to 22.00 %).** Windows from the start of fall trials, labelled normal by the refiner, are mostly flagged. Possible causes include genuine pre-fall instability, differences between fall-trial and ADL-trial execution, or heuristic labelling noise; the code does not determine which.
 - **Recall is likely optimistic**, because anomaly windows are selected by kurtogram intensity and the detector scores images that contain the kurtogram.
 
-### 9.3 Comparative summary
+### 10.3 Comparative summary
 
-| Feature | Stage 1: Image generation | Stage 2: EfficientNetV2-S | Stage 3: PatchCore |
-|---|---|---|---|
-| Purpose | Signal-to-image conversion | Activity classification | Anomaly detection |
-| Learning approach | None (deterministic transforms) | Supervised transfer learning | Normal-only, memory-based |
-| Backbone | n/a | EfficientNetV2-S (fine-tuned) | WideResNet-50-2 (frozen) |
-| Input | Raw 200 Hz Acc1 + Gyro | `Mosaic_ADL_2x2` (384 x 384) | `Mosaic_PatchCore_2x2` (456 x 456, resized to 224 x 224) |
-| Output | Two mosaic datasets | One of 15 classes | Anomaly score, decision, heatmap |
-| Training data | n/a | 11,499 labelled ADL windows | 455 to 2,387 normal windows per detector |
-| Evaluation | Visual QA checklist in the script (no metric) | Accuracy, F1, Top-k, per-class metrics | Recall, specificity, FPR, trial-level recall, ROC-AUC |
+| Feature | Stage 1: Image generation | Stage 2: EfficientNetV2-S | Stage 3: PatchCore | Stage 4: Severity index |
+|---|---|---|---|---|
+| Status | Implemented | Implemented | Implemented | **Designed only** |
+| Purpose | Signal-to-image conversion | Activity classification | Anomaly detection | Kinematic impact severity of a fall |
+| Learning approach | None (deterministic transforms) | Supervised transfer learning | Normal-only, memory-based | None (physics-based computation) |
+| Backbone | n/a | EfficientNetV2-S (fine-tuned) | WideResNet-50-2 (frozen) | n/a |
+| Input | Raw 200 Hz Acc1 + Gyro (normalised per recording) | `Mosaic_ADL_2x2` (384 x 384) | `Mosaic_PatchCore_2x2` (456 x 456, resized to 224 x 224) | Raw, unnormalised Acc1 + Gyro of a whole fall trial |
+| Output | Two mosaic datasets | One of 15 classes | Anomaly score, decision, heatmap | v_impact (primary), KE, KE per kg, comparators, quality flag |
+| Training data | n/a | 11,499 labelled ADL windows | 455 to 2,387 normal windows per detector | n/a (per-subject body mass only) |
+| Evaluation | Visual QA checklist in the script (no metric) | Accuracy, F1, Top-k, per-class metrics | Recall, specificity, FPR, trial-level recall, ROC-AUC | Construct validity: known groups, ICC, robustness, KFall replication, plausibility |
 
-The two models are complementary: EfficientNetV2-S supplies context but cannot judge abnormality; PatchCore judges abnormality but only against one activity's stored normal.
+The stages are complementary: EfficientNetV2-S supplies context but cannot judge abnormality; PatchCore judges abnormality but only against one activity's stored normal, and cannot say how hard an impact was; the severity index measures impact magnitude but does not detect falls on its own.
+
+### 10.4 Stage 4: fall severity
+
+No results exist yet: `severity_index.py` has not been written and no `severity_features.csv` has been produced. When implemented, the results to report are those of the validation plan in [Section 9.5](#95-validation-plan) (group means with effect sizes and 95 % confidence intervals, ICCs, robustness and KFall replication tables, and the plausibility comparison), not an accuracy figure.
 
 ---
 
-## 10. Validation Protocol and Limitations
+## 11. Validation Protocol and Limitations
 
-### 10.1 Splits actually used
+### 11.1 Splits actually used
 
 | Model | Split | Granularity | Subjects in each partition |
 |---|---|---|---|
 | EfficientNetV2-S | 70 / 15 / 15, stratified per class (`window_wise_split`, seed 42) | Individual window | **All 38 in all three** |
 | PatchCore normal windows | 80 / 20 `train/good` vs `test/good` (`window_wise_good_split`, seed 42) | Individual window | **All 38 in both** (34 in `test/good` for Standing_GettingUp) |
 | PatchCore threshold | 50 / 50 calibration vs held-out, separately for normal and fall windows (`calibration_split`, seed 42) | Individual window | Not subject- or trial-aware |
+| Severity index (planned) | No train/test split: nothing is fitted to labels. Validated by construct-validity tests on all fall trials and replicated on KFall ([Section 9.5](#95-validation-plan)) | Fall trial | n/a |
 
-**This is neither Leave-One-Subject-Out (LOSO) nor any other subject-independent protocol.** Some code comments, printed labels and a plot title describe the splits as "subject-wise", but the executed functions are window-wise and the logs confirm it. This document follows the executed code.
+**Stages 2 and 3 use neither Leave-One-Subject-Out (LOSO) nor any other subject-independent protocol.** Some code comments, printed labels and a plot title describe the splits as "subject-wise", but the executed functions are window-wise and the logs confirm it. This document follows the executed code.
 
-### 10.2 Sources of potential leakage
+### 11.2 Sources of potential leakage
 
 1. **Subject-level leakage.** The same person's gait, posture and sensor-wearing signature appear in training and evaluation. A model can partly learn "this person" rather than "this activity", inflating classifier accuracy and PatchCore specificity (a memory bank may contain near-matches from the very subject being tested).
 2. **Overlapping windows.** Adjacent windows share half their signal (5 s window, 2.5 s hop), so near-duplicates from one trial can land in different partitions.
@@ -715,13 +877,14 @@ The two models are complementary: EfficientNetV2-S supplies context but cannot j
 
 Only validation that withholds *entire subjects* (LOSO or grouped k-fold, with trial-aware grouping) can estimate performance on new users. Until then, the reported figures are best read as upper-bound, in-distribution results.
 
-### 10.3 Limitations of the current pipeline
+### 11.3 Limitations of the current pipeline
 
 - Very low specificity for the Sitting (3.56 %) and Standing_GettingUp (14.04 %) detectors.
-- Simulated falls dominated by young adults (one elderly participant performed falls).
+- Simulated falls on safety landing mats, dominated by young adults (one elderly participant performed falls).
 - Fall windows labelled by a heuristic, with no ground-truth impact annotation.
 - Four detectors for a 15-class classifier; ten classes have no detector and no fallback.
 - No executable routing between Stage 2 and Stage 3.
+- **Stage 4 (severity) is designed only**: no code, outputs or validation results yet; its own limitations are listed in [Section 9.7](#97-limitations-of-the-severity-index).
 - Single run with a single seed (42); no confidence intervals or variance across splits.
 - Small held-out sets for some detectors (Standing_GettingUp: 57 normal windows; Jogging: 120 fall windows).
 - The 456 x 456 PatchCore mosaic is downsized to 224 x 224 before feature extraction.
@@ -729,7 +892,9 @@ Only validation that withholds *entire subjects* (LOSO or grouped k-fold, with t
 
 ---
 
-## 11. References
+## 12. References
+
+**Dataset and models (Stages 1 to 3)**
 
 1. **SisFall dataset (official page).** SISTEMIC, Universidad de Antioquia. <http://sistemic.udea.edu.co/en/research/projects/english-falls/>
 2. Sucerquia, A.; López, J.D.; Vargas-Bonilla, J.F. *SisFall: A Fall and Movement Dataset.* Sensors **2017**, 17(1), 198. <https://doi.org/10.3390/s17010198>
@@ -740,3 +905,11 @@ Only validation that withholds *entire subjects* (LOSO or grouped k-fold, with t
 7. Selvaraju, R.R. et al. *Grad-CAM: Visual Explanations from Deep Networks via Gradient-based Localization.* ICCV 2017. <https://arxiv.org/abs/1610.02391>
 8. Izmailov, P. et al. *Averaging Weights Leads to Wider Optima and Better Generalization (SWA).* UAI 2018. <https://arxiv.org/abs/1803.05407>
 9. Antoni, J. *Fast computation of the kurtogram for the detection of transient faults.* Mechanical Systems and Signal Processing **21**(1), 108-124, 2007 (background only; not the method implemented here).
+
+**Fall severity (Stage 4)**
+
+10. Sandler, R.; Robinovitch, S. *An analysis of the effect of lower extremity strength on impact severity during a backward fall.* Journal of Biomechanical Engineering **2001**, 123(6), 590-598. <https://doi.org/10.1115/1.1408940>
+11. Yu, X.; Jang, J.; Xiong, S. *A Large-Scale Open Motion Dataset (KFall) and Benchmark Algorithms for Detecting Pre-impact Fall of the Elderly Using Wearable Inertial Sensors.* Frontiers in Aging Neuroscience **2021**, 13, 692865. <https://doi.org/10.3389/fnagi.2021.692865>
+12. Syed, A.S.; Sierra-Sosa, D.; Kumar, A.; Elmaghraby, A. *A Deep Convolutional Neural Network-XGB for Direction and Severity Aware Fall Detection and Activity Recognition.* Sensors **2022**, 22(7), 2547. <https://doi.org/10.3390/s22072547>
+13. van den Kroonenberg, A.J.; Hayes, W.C.; McMahon, T.A. *Hip impact velocities and body configurations for voluntary falls from standing height.* Journal of Biomechanics **1996**, 29(6), 807-811. <https://doi.org/10.1016/0021-9290(95)00134-4>
+14. Bourke, A.K.; O'Donovan, K.J.; Ó Laighin, G. *The identification of vertical velocity profiles using an inertial sensor to investigate pre-impact detection of falls.* Medical Engineering & Physics **2008**, 30(7), 937-946. <https://doi.org/10.1016/j.medengphy.2007.12.003>
